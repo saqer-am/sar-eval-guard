@@ -286,6 +286,8 @@ def paired_cluster_bootstrap(
         clusters = [np.asarray(grouped[k], dtype=np.int64) for k in sorted(grouped.keys())]
 
     n_clusters = len(clusters)
+    if n_clusters < 2:
+        raise ValueError("Paired cluster bootstrap requires at least 2 distinct clusters")
     rng = np.random.default_rng(seed)
 
     point_a = float(fn(yt, ya))
@@ -335,6 +337,9 @@ class MondrianAuditReport:
     n_samples: int
     coverage_by_level: dict[str, float]
     per_stratum_coverage: dict[str, dict[str, float]]
+    coverage_tolerance: float
+    min_stratum_coverage: dict[str, float]
+    undercovered_strata: dict[str, list[str]]
     intra_level_crossings: int
     nested_level_crossings: int
     total_crossings: int
@@ -361,48 +366,66 @@ def mondrian_coverage_audit(
         Mapping ``{nominal_coverage: (q_lo, q_hi)}``, e.g.
         ``{0.80: (lo80, hi80), 0.90: (lo90, hi90)}``.
     strata:
-        Optional Mondrian group labels of length N for per-stratum coverage reporting.
+        Optional group labels of length N. Every group must meet the coverage floor.
     coverage_tolerance:
         Maximum allowed under-coverage below nominal (``empirical >= nominal - tol``).
     """
     yt = np.asarray(y_true, dtype=np.float64)
-    n = len(yt)
-    if n == 0 or not intervals:
+    if yt.ndim != 1 or not np.isfinite(yt).all():
+        raise ValueError("y_true must be a finite 1D sequence")
+    n = yt.size
+    if not n or not intervals:
         raise ValueError("y_true and intervals must be non-empty")
+    if not np.isfinite(coverage_tolerance) or not 0.0 <= coverage_tolerance <= 1.0:
+        raise ValueError("coverage_tolerance must be finite and in [0, 1]")
     if strata is not None and len(strata) != n:
         raise ValueError("strata must match length of y_true")
+
+    grouped: dict[str, list[int]] = defaultdict(list)
+    if strata is not None:
+        for idx, label in enumerate(strata):
+            grouped[str(label)].append(idx)
 
     sorted_levels = sorted(float(lvl) for lvl in intervals.keys())
     parsed: dict[float, tuple[np.ndarray, np.ndarray]] = {}
     intra_crossings = 0
     coverage_by_level: dict[str, float] = {}
     per_stratum_coverage: dict[str, dict[str, float]] = {}
+    min_stratum_coverage: dict[str, float] = {}
+    undercovered_strata: dict[str, list[str]] = {}
 
     all_ok = True
     for lvl in sorted_levels:
+        if not np.isfinite(lvl) or not 0.0 < lvl <= 1.0:
+            raise ValueError("Nominal coverage levels must be finite and in (0, 1]")
         lo_raw, hi_raw = intervals[lvl]
         lo = np.asarray(lo_raw, dtype=np.float64)
         hi = np.asarray(hi_raw, dtype=np.float64)
-        if len(lo) != n or len(hi) != n:
-            raise ValueError(f"Interval arrays for level {lvl} must match length of y_true")
+        if lo.shape != yt.shape or hi.shape != yt.shape:
+            raise ValueError(f"Interval arrays for level {lvl} must match the shape of y_true")
+        if not np.isfinite(lo).all() or not np.isfinite(hi).all():
+            raise ValueError(f"Interval bounds for level {lvl} must be finite")
         parsed[lvl] = (lo, hi)
 
         intra_crossings += int(np.sum(lo > hi))
         covered = (yt >= lo) & (yt <= hi)
         emp_cov = float(np.mean(covered))
         lvl_key = f"{lvl:.2f}"
+        if float(lvl_key) != lvl:
+            lvl_key = str(lvl)
         coverage_by_level[lvl_key] = round(emp_cov, 6)
-        if emp_cov < lvl - coverage_tolerance:
+        # Avoid rejecting exact boundary values such as 0.70 against 0.80 minus 0.10.
+        floor = round(lvl - coverage_tolerance, 15)
+        if emp_cov < floor:
             all_ok = False
 
-        if strata is not None:
-            strat_cov: dict[str, float] = {}
-            grouped: dict[str, list[int]] = defaultdict(list)
-            for idx, s in enumerate(strata):
-                grouped[str(s)].append(idx)
-            for s_name, idxs in sorted(grouped.items()):
-                strat_cov[s_name] = round(float(np.mean(covered[idxs])), 6)
-            per_stratum_coverage[lvl_key] = strat_cov
+        if grouped:
+            rates = {name: float(np.mean(covered[idxs])) for name, idxs in sorted(grouped.items())}
+            per_stratum_coverage[lvl_key] = {name: round(rate, 6) for name, rate in rates.items()}
+            min_stratum_coverage[lvl_key] = round(min(rates.values()), 6)
+            undercovered_strata[lvl_key] = [name for name, rate in rates.items() if rate < floor]
+            if undercovered_strata[lvl_key]:
+                all_ok = False
 
     nested_crossings = 0
     for i in range(len(sorted_levels) - 1):
@@ -420,6 +443,9 @@ def mondrian_coverage_audit(
         n_samples=n,
         coverage_by_level=coverage_by_level,
         per_stratum_coverage=per_stratum_coverage,
+        coverage_tolerance=coverage_tolerance,
+        min_stratum_coverage=min_stratum_coverage,
+        undercovered_strata=undercovered_strata,
         intra_level_crossings=intra_crossings,
         nested_level_crossings=nested_crossings,
         total_crossings=total_crossings,

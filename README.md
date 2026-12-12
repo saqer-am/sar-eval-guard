@@ -2,7 +2,8 @@
 
 **Leakage-proof SAR evaluation firewall, 128-bit salted SHA-256 blind pre-registration vault, black-box mathematical property contracts, and scientific bootstrap/conformal auditing.**
 
-[![CI](https://img.shields.io/badge/CI-pytest%20%2B%20contracts-10b981)](#testing--ci)
+[![CI](https://github.com/saqer-am/sar-eval-guard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/saqer-am/sar-eval-guard/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/tests-54%20passed-10b981)](#testing--ci)
 [![Python](https://img.shields.io/badge/python-3.10%2B-38bdf8)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b)](./LICENSE)
 
@@ -40,7 +41,8 @@ flowchart LR
 1. **`ChemicalSplitFirewall`** ([`src/sar_eval_guard/firewall.py`](./src/sar_eval_guard/firewall.py))
    - **Gate 1 (`InChIKey-14`):** Zero shared 14-character connectivity cores (desalted largest fragment), blocking stereoisomers, tautomers, and salt forms.
    - **Gate 2 (Bemis-Murcko Scaffolds):** Zero shared atomic scaffolds and/or generic carbon/single-bond ring frameworks.
-   - **Gate 3 (Morgan Tanimoto):** Strictly enforces `max_cross_tanimoto < 0.65` (configurable) using 2048-bit radius-2 Morgan fingerprints and emits a SHA-256-signed `SplitAuditReceipt`.
+   - **Gate 3 (Morgan Tanimoto)** enforces `max_cross_tanimoto < 0.65` (configurable) using 2048-bit radius-2 Morgan fingerprints.
+   - The SHA-256 integrity receipt (`SplitAuditReceipt`) covers the ordered canonical SMILES digests for both splits, the desalting and scaffold settings, fingerprint parameters, threshold and audit results. `verify_signature()` checks the receipt hash. It does not authenticate the issuer.
 2. **128-Bit Salted SHA-256 Blind Vault** ([`src/sar_eval_guard/blind_vault.py`](./src/sar_eval_guard/blind_vault.py))
    - `seal_outcomes()` generates per-compound 128-bit CSPRNG hex salts and publishes `SHA256(f"{compound_id}|{salt}|{y:.6f}")` in `BlindVaultManifest` (stripping true outcomes and salts).
    - `commit_predictions()` locks complete timestamped prediction vectors prior to unsealing, rejecting partial/cherry-picked subsets.
@@ -52,8 +54,8 @@ flowchart LR
    - `assert_float64_reproducibility(..., atol=1e-15)`
 4. **Scientific Metrics, Bootstrap & Conformal Audits** ([`src/sar_eval_guard/metrics.py`](./src/sar_eval_guard/metrics.py))
    - `LN10_RT_298K = 1.3636` `pIC50 -> kcal/mol` conversion, `crmse_kcal()`, `mae_kcal()`, `target_weighted_r()`, `top_k_hit_rate()`, `top_1_regret()`, `winner_to_front_at_budget()` (`W2F@B`).
-   - `paired_cluster_bootstrap(n_resamples=10000)` with 95% CIs and two-sided p-values.
-   - `mondrian_coverage_audit()` verifying empirical `80%/90%` coverage and exact `0` intra-level or nested quantile crossings.
+   - `paired_cluster_bootstrap(n_resamples=10000)` requires at least two distinct clusters to estimate confidence intervals and two-sided p-values.
+   - `mondrian_coverage_audit()` checks coverage overall and within each supplied stratum. It flags undercoverage beyond the tolerance and any interval crossings.
 5. **IEEE `float64` Reference Baselines & `sar-guard` CLI** ([`src/sar_eval_guard/baselines.py`](./src/sar_eval_guard/baselines.py), [`src/sar_eval_guard/cli.py`](./src/sar_eval_guard/cli.py))
    - `LocalTanimotoRidge` and `MinMaxTanimotoKriging` pass every mathematical contract in `contracts.py`; `RandomForestSAR` is included as a standard ML baseline.
 
@@ -88,23 +90,40 @@ assert report.passed
 
 ### `sar-guard` CLI
 
+After installation, run this self-contained Bash example. It creates two small CSV datasets and a prediction file in a temporary directory, audits the split, then seals the test outcomes and commits predictions with optional `y_lo` and `y_hi` bounds. The final commands verify the commitments, score the predictions and check the reference models.
+
 ```bash
-sar-guard audit-split --train train.csv --test test.csv --out receipt.json
-sar-guard seal --input outcomes.csv --manifest manifest.json --key vault.vault-key.json
-sar-guard commit --manifest manifest.json --predictions preds.csv --out commitment.json
-sar-guard unseal --manifest manifest.json --key vault.vault-key.json --commitment commitment.json
-sar-guard check-contracts --model verified
+(
+  set -e
+  workdir=$(mktemp -d)
+  trap 'rm -rf "$workdir"' EXIT
+  cd "$workdir"
+  printf '%s\n' 'smiles' 'c1ccncc1' 'CC(=O)Oc1ccccc1C(=O)O' > train.csv
+  printf '%s\n' 'compound_id,smiles,y' 'A,C1CCC1,7.5' 'B,O=C1CCC(=O)N1,8.5' > test.csv
+  printf '%s\n' 'compound_id,y_pred,y_lo,y_hi' 'A,7.4,7.1,7.7' 'B,8.6,8.2,9.0' > preds.csv
+  sar-guard audit-split --train train.csv --test test.csv --out receipt.json
+  sar-guard seal --input test.csv --manifest manifest.json --key demo.vault-key.json
+  sar-guard commit --manifest manifest.json --predictions preds.csv --out commitment.json
+  sar-guard unseal --manifest manifest.json --key demo.vault-key.json --commitment commitment.json
+  sar-guard check-contracts --model verified
+)
 ```
 
+For a blind evaluation, keep the outcomes and private key with the evaluator. Give the predictor the public manifest and collect the prediction commitment before unsealing.
+
 ## Testing & CI
+
+CI runs the test suite and the five CLI commands above on Python 3.10, 3.11 and 3.12.
 
 ```bash
 pytest -q
 ```
 
-Docker verification:
+To run the tests in Docker, build and run the image from the repository root.
 
 ```bash
 docker build -t sar-eval-guard .
 docker run --rm sar-eval-guard
 ```
+
+[github.com/saqer-am](https://github.com/saqer-am)

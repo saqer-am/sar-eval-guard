@@ -3,6 +3,9 @@
 import json
 from pathlib import Path
 
+import pytest
+
+from sar_eval_guard import PredictionCommitment
 from sar_eval_guard.cli import main
 
 
@@ -57,7 +60,9 @@ def test_cli_seal_commit_unseal_roundtrip(tmp_path: Path, capsys) -> None:
         "compound_id,y,smiles,cluster_id\nC1,7.5,c1ccncc1,A\nC2,8.5,C1CCC1,B\n",
         encoding="utf-8",
     )
-    preds_csv.write_text("compound_id,y_pred\nC1,7.4\nC2,8.6\n", encoding="utf-8")
+    preds_csv.write_text(
+        "compound_id,y_pred,y_lo,y_hi\nC2,8.6,8.2,9.0\nC1,7.4,7.1,7.7\n", encoding="utf-8"
+    )
 
     assert main(["seal", "--input", str(outcomes_csv), "--manifest", str(manifest), "--key", str(key)]) == 0
     capsys.readouterr()
@@ -79,6 +84,14 @@ def test_cli_seal_commit_unseal_roundtrip(tmp_path: Path, capsys) -> None:
         == 0
     )
     capsys.readouterr()
+    locked = PredictionCommitment.load(commit)
+    assert locked.predictions == [
+        {"compound_id": "C1", "y_pred": 7.4, "y_lo": 7.1, "y_hi": 7.7},
+        {"compound_id": "C2", "y_pred": 8.6, "y_lo": 8.2, "y_hi": 9.0},
+    ]
+    assert locked.verify_integrity()
+    locked.predictions[0]["y_lo"] = 0.0
+    assert not locked.verify_integrity()
 
     assert (
         main(
@@ -99,6 +112,22 @@ def test_cli_seal_commit_unseal_roundtrip(tmp_path: Path, capsys) -> None:
     report = json.loads(report_out.read_text(encoding="utf-8"))
     assert report["verified_commitments"] == 2
     assert abs(report["mae"] - 0.1) < 1e-6
+
+
+@pytest.mark.parametrize("command", ["seal", "commit"])
+def test_cli_rejects_duplicate_compound_ids_before_writing(tmp_path: Path, command: str) -> None:
+    rows = tmp_path / "rows.csv"
+    rows.write_text("id,y,y_pred\nA,1,1.1\n A ,2,2.2\n", encoding="utf-8")
+    manifest = tmp_path / "manifest.json"
+    output = tmp_path / "output.json"
+    args = [command, "--id-col", "id", "--manifest", str(manifest)]
+    if command == "seal":
+        args.extend(["--input", str(rows), "--key", str(output)])
+    else:
+        args.extend(["--predictions", str(rows), "--out", str(output)])
+    with pytest.raises(ValueError, match="Duplicate compound_id"):
+        main(args)
+    assert not manifest.exists() and not output.exists()
 
 
 def test_cli_check_contracts_verified_passes(capsys) -> None:

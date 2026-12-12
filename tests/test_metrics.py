@@ -114,6 +114,51 @@ def test_paired_cluster_bootstrap_10k_significant_difference() -> None:
     assert comp.p_value < 0.005
 
 
+def test_paired_cluster_bootstrap_rejects_one_cluster() -> None:
+    with pytest.raises(ValueError, match="at least 2 distinct clusters"):
+        paired_cluster_bootstrap([1, 2], [1, 2], [2, 1], cluster_ids=["A", "A"])
+    with pytest.raises(ValueError, match="at least 2 distinct clusters"):
+        paired_cluster_bootstrap([1], [1], [2])
+
+
+@pytest.mark.parametrize("field", ["truth", "lower", "upper", "level", "tolerance"])
+def test_mondrian_rejects_nonfinite_inputs(field: str) -> None:
+    values = {"truth": 0.0, "lower": -1.0, "upper": 1.0, "level": 0.9, "tolerance": 0.05}
+    for invalid in (np.nan, np.inf, -np.inf):
+        values[field] = invalid
+        with pytest.raises(ValueError, match="finite"):
+            mondrian_coverage_audit(
+                [values["truth"]],
+                {values["level"]: ([values["lower"]], [values["upper"]])},
+                coverage_tolerance=values["tolerance"],
+            )
+
+
+def test_mondrian_fails_when_pooled_coverage_hides_a_missed_stratum() -> None:
+    report = mondrian_coverage_audit(
+        [0.0] * 9 + [2.0],
+        {0.9: ([-1.0] * 10, [1.0] * 10)},
+        strata=["major"] * 9 + ["minor"],
+    )
+    assert report.coverage_by_level == {"0.90": 0.9}
+    assert report.total_crossings == 0
+    assert report.min_stratum_coverage == {"0.90": 0.0}
+    assert report.undercovered_strata == {"0.90": ["minor"]}
+    assert not report.passed
+
+
+def test_mondrian_accepts_exact_floor_and_keeps_distinct_nominal_levels() -> None:
+    bounds = ([-1.0] * 10, [1.0] * 10)
+    report = mondrian_coverage_audit(
+        [0.0] * 7 + [2.0] * 3,
+        {0.799: bounds, 0.80: bounds},
+        strata=["group"] * 10,
+        coverage_tolerance=0.10,
+    )
+    assert report.passed
+    assert report.undercovered_strata == {"0.799": [], "0.80": []}
+
+
 def test_mondrian_coverage_audit_passes_and_catches_crossings() -> None:
     rng = np.random.default_rng(99)
     yt = rng.normal(0.0, 1.0, size=200)

@@ -1,0 +1,11 @@
+.git
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.venv
+venv
+dist
+build
+**/*.egg-info
+**/*.vault-key.json
+**/*.vault_key.json

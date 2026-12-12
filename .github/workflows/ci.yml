@@ -15,10 +15,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -30,8 +30,17 @@ jobs:
       - name: Run full pytest suite (including IP firewall scanner)
         run: pytest -q
 
-      - name: Verify reference baseline contracts via CLI
-        run: sar-guard check-contracts --model verified
-
-      - name: Verify black-box leaderboard CLI
-        run: sar-guard leaderboard
+      - name: Smoke test split audit, blind evaluation and model contracts
+        shell: bash
+        run: |
+          workdir=$(mktemp -d)
+          trap 'rm -rf "$workdir"' EXIT
+          cd "$workdir"
+          printf '%s\n' 'smiles' 'c1ccncc1' 'CC(=O)Oc1ccccc1C(=O)O' > train.csv
+          printf '%s\n' 'compound_id,smiles,y' 'A,C1CCC1,7.5' 'B,O=C1CCC(=O)N1,8.5' > test.csv
+          printf '%s\n' 'compound_id,y_pred,y_lo,y_hi' 'A,7.4,7.1,7.7' 'B,8.6,8.2,9.0' > preds.csv
+          sar-guard audit-split --train train.csv --test test.csv --out receipt.json
+          sar-guard seal --input test.csv --manifest manifest.json --key demo.vault-key.json
+          sar-guard commit --manifest manifest.json --predictions preds.csv --out commitment.json
+          sar-guard unseal --manifest manifest.json --key demo.vault-key.json --commitment commitment.json
+          sar-guard check-contracts --model verified

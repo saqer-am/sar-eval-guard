@@ -28,9 +28,15 @@ class SplitLeakageError(ValueError):
         self.receipt = receipt
 
 
-def _canonical_json(payload: dict[str, Any]) -> str:
-    """Serialize a dictionary deterministically for SHA-256 signing."""
+def _canonical_json(payload: Any) -> str:
+    """Serialize an audit payload deterministically for SHA-256 hashing."""
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def _largest_fragment(mol: Chem.Mol) -> Chem.Mol:
+    if len(Chem.GetMolFrags(mol)) > 1:
+        return _LARGEST_FRAGMENT_CHOOSER.choose(mol)
+    return mol
 
 
 def _parse_molecule(smiles: str, desalt: bool = True) -> Chem.Mol | None:
@@ -40,9 +46,7 @@ def _parse_molecule(smiles: str, desalt: bool = True) -> Chem.Mol | None:
     mol = Chem.MolFromSmiles(smiles.strip())
     if mol is None:
         return None
-    if desalt and len(Chem.GetMolFrags(mol)) > 1:
-        mol = _LARGEST_FRAGMENT_CHOOSER.choose(mol)
-    return mol
+    return _largest_fragment(mol) if desalt else mol
 
 
 def compute_inchikey14(smiles: str, desalt: bool = True) -> str:
@@ -91,11 +95,14 @@ def compute_morgan_fp(
 
 @dataclass(frozen=True)
 class SplitAuditReceipt:
-    """Tamper-evident SHA-256-signed audit receipt for a train/test split."""
+    """SHA-256 integrity receipt for a train/test split."""
 
     passed: bool
     n_train: int
     n_test: int
+    train_smiles_sha256: str
+    test_smiles_sha256: str
+    desalt: bool
     tanimoto_threshold: float
     morgan_radius: int
     morgan_nbits: int
@@ -180,9 +187,11 @@ class ChemicalSplitFirewall:
     ) -> tuple[
         list[dict[str, Any]],
         list[dict[str, Any]],
+        str,
     ]:
         valid: list[dict[str, Any]] = []
         invalid: list[dict[str, Any]] = []
+        canonical_smiles: list[str] = []
         generator = (
             rdFingerprintGenerator.GetMorganGenerator(
                 radius=self.morgan_radius,
@@ -193,10 +202,16 @@ class ChemicalSplitFirewall:
         )
 
         for idx, raw_smi in enumerate(smiles_list):
-            mol = _parse_molecule(raw_smi, desalt=self.desalt)
+            mol = _parse_molecule(raw_smi, desalt=False)
             if mol is None:
+                canonical_smiles.append(raw_smi)
                 invalid.append({"index": idx, "smiles": raw_smi})
                 continue
+
+            # Bind every input in order, including fragments discarded during desalting.
+            canonical_smiles.append(Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True))
+            if self.desalt:
+                mol = _largest_fragment(mol)
 
             inchikey = Chem.MolToInchiKey(mol)
             if not inchikey or len(inchikey) < 14:
@@ -230,7 +245,8 @@ class ChemicalSplitFirewall:
                     "fp": fp,
                 }
             )
-        return valid, invalid
+        digest = hashlib.sha256(_canonical_json(canonical_smiles).encode("utf-8")).hexdigest()
+        return valid, invalid, digest
 
     def audit(
         self,
@@ -239,8 +255,8 @@ class ChemicalSplitFirewall:
         strict: bool = True,
     ) -> SplitAuditReceipt:
         """Audit a train/test SMILES split across all three chemical gates."""
-        train_records, invalid_train = self._featurize(train_smiles)
-        test_records, invalid_test = self._featurize(test_smiles)
+        train_records, invalid_train, train_digest = self._featurize(train_smiles)
+        test_records, invalid_test, test_digest = self._featurize(test_smiles)
 
         # Gate 1: InChIKey-14 connectivity core overlap
         train_ik: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -333,6 +349,9 @@ class ChemicalSplitFirewall:
             "passed": passed,
             "n_train": len(train_smiles),
             "n_test": len(test_smiles),
+            "train_smiles_sha256": train_digest,
+            "test_smiles_sha256": test_digest,
+            "desalt": self.desalt,
             "tanimoto_threshold": self.tanimoto_threshold,
             "morgan_radius": self.morgan_radius,
             "morgan_nbits": self.morgan_nbits,

@@ -1,7 +1,8 @@
 """Tests for ChemicalSplitFirewall across InChIKey-14, Murcko scaffolds, and Tanimoto gates."""
 
-from pathlib import Path
+from dataclasses import replace
 import json
+from pathlib import Path
 
 import pytest
 
@@ -27,7 +28,7 @@ CLEAN_TEST = [
 ]
 
 
-def test_clean_split_passes_all_gates_and_signs_receipt() -> None:
+def test_clean_split_passes_all_gates_and_verifies_receipt() -> None:
     fw = ChemicalSplitFirewall(tanimoto_threshold=0.65, scaffold_mode="both")
     receipt = fw.audit(CLEAN_TRAIN, CLEAN_TEST, strict=True)
     assert receipt.passed is True
@@ -52,6 +53,25 @@ def test_receipt_save_load_and_tamper_detection(tmp_path: Path) -> None:
     out.write_text(json.dumps(raw), encoding="utf-8")
     tampered = SplitAuditReceipt.load(out)
     assert tampered.verify_signature() is False
+
+
+def test_receipt_binds_ordered_canonical_inputs_and_configuration() -> None:
+    fw = ChemicalSplitFirewall()
+    train = ["CCO", "CCN"]
+    receipt = fw.audit(train, CLEAN_TEST)
+    equivalent = fw.audit(["OCC", "NCC"], CLEAN_TEST)
+    reordered = fw.audit(train[::-1], CLEAN_TEST[::-1])
+    salted = fw.audit(["CCO.[Na+]", "CCN"], CLEAN_TEST)
+
+    assert receipt.train_smiles_sha256 == equivalent.train_smiles_sha256
+    assert receipt.train_smiles_sha256 != salted.train_smiles_sha256
+    assert receipt.train_smiles_sha256 != reordered.train_smiles_sha256
+    assert receipt.test_smiles_sha256 != reordered.test_smiles_sha256
+    assert receipt.verify_signature()
+    assert not replace(receipt, train_smiles_sha256=reordered.train_smiles_sha256).verify_signature()
+    assert not replace(receipt, test_smiles_sha256=reordered.test_smiles_sha256).verify_signature()
+    assert not replace(receipt, desalt=False).verify_signature()
+    assert not replace(receipt, scaffold_mode="atomic").verify_signature()
 
 
 def test_stereoisomer_inchikey14_leak_blocked() -> None:

@@ -7,7 +7,7 @@ import csv
 import json
 from pathlib import Path
 import sys
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from .baselines import LocalTanimotoRidge, MinMaxTanimotoKriging, RandomForestSAR
 from .blind_vault import commit_predictions, seal_outcomes, verify_and_unseal
@@ -55,12 +55,23 @@ def _cmd_audit_split(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _unique_rows(path: str | Path, id_col: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    seen: set[str] = set()
+    for row in _load_records(path):
+        compound_id = str(row[id_col]).strip() if row[id_col] is not None else ""
+        if not compound_id:
+            raise ValueError("Empty compound_id")
+        if compound_id in seen:
+            raise ValueError(f"Duplicate compound_id {compound_id!r}")
+        seen.add(compound_id)
+        yield compound_id, row
+
+
 def _cmd_seal(args: argparse.Namespace) -> int:
-    rows = _load_records(args.input)
     records: list[dict[str, Any]] = []
-    for row in rows:
+    for compound_id, row in _unique_rows(args.input, args.id_col):
         rec: dict[str, Any] = {
-            "compound_id": str(row[args.id_col]),
+            "compound_id": compound_id,
             "y": float(row[args.y_col]),
         }
         if args.smiles_col in row and row[args.smiles_col] not in (None, ""):
@@ -92,8 +103,13 @@ def _cmd_seal(args: argparse.Namespace) -> int:
 
 
 def _cmd_commit(args: argparse.Namespace) -> int:
-    rows = _load_records(args.predictions)
-    preds = {str(r[args.id_col]): float(r[args.pred_col]) for r in rows}
+    preds = []
+    for compound_id, row in _unique_rows(args.predictions, args.id_col):
+        prediction = {"compound_id": compound_id, "y_pred": float(row[args.pred_col])}
+        for column in ("y_lo", "y_hi"):
+            if row.get(column) not in (None, ""):
+                prediction[column] = float(row[column])
+        preds.append(prediction)
     commitment = commit_predictions(
         manifest_path=args.manifest,
         predictions=preds,
@@ -184,7 +200,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_commit = sub.add_parser("commit", help="Commit model predictions against a sealed manifest.")
     p_commit.add_argument("--manifest", required=True)
-    p_commit.add_argument("--predictions", required=True, help="CSV/JSON with compound_id & y_pred.")
+    p_commit.add_argument(
+        "--predictions", required=True, help="CSV/JSON with compound_id, y_pred and optional y_lo, y_hi."
+    )
     p_commit.add_argument("--out", required=True, help="Output PredictionCommitment JSON.")
     p_commit.add_argument("--id-col", default="compound_id")
     p_commit.add_argument("--pred-col", default="y_pred")

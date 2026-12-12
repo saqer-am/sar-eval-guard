@@ -51,5 +51,6 @@ sar-guard = "sar_eval_guard.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-ra"

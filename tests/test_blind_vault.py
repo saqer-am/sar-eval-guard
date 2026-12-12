@@ -46,6 +46,14 @@ def test_seal_strips_outcomes_and_uses_128bit_salts(tmp_path: Path) -> None:
     assert len(set(salts)) == 4
 
 
+def test_seal_rejects_resolved_path_collision_before_writing(tmp_path: Path) -> None:
+    key = tmp_path / "vault.json"
+    key.write_text("existing key", encoding="utf-8")
+    with pytest.raises(ValueError, match="different files"):
+        seal_outcomes(SAMPLE_RECORDS, tmp_path / "subdir" / ".." / key.name, key)
+    assert key.read_text(encoding="utf-8") == "existing key"
+
+
 def test_full_seal_commit_unseal_roundtrip(tmp_path: Path) -> None:
     m_path = tmp_path / "manifest.json"
     k_path = tmp_path / "key.json"

@@ -7,7 +7,6 @@ WORKDIR /app
 
 COPY pyproject.toml LICENSE README.md ./
 COPY src ./src
-COPY benchmarks ./benchmarks
 COPY tests ./tests
 
 RUN pip install --no-cache-dir -e ".[dev]"

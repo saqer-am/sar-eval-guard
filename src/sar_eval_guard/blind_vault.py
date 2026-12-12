@@ -167,6 +167,8 @@ def seal_outcomes(
     public fields ``smiles`` and ``cluster_id`` are preserved in the manifest if given.
     True ``y`` values and 128-bit CSPRNG salts are strictly excluded from the manifest.
     """
+    if Path(manifest_path).resolve() == Path(key_path).resolve():
+        raise ValueError("manifest_path and key_path must be different files")
     if not records:
         raise ValueError("Cannot seal an empty record sequence")
 
@@ -279,9 +281,12 @@ def commit_predictions(
             if not math.isfinite(y_pred):
                 raise ValueError(f"Non-finite prediction {row['y_pred']!r} for {cid_str!r}")
             item: dict[str, Any] = {"compound_id": cid_str, "y_pred": y_pred}
-            if "q_lo" in row and "q_hi" in row:
-                item["q_lo"] = float(row["q_lo"])
-                item["q_hi"] = float(row["q_hi"])
+            for column in ("y_lo", "y_hi", "q_lo", "q_hi"):
+                if column in row:
+                    bound = float(row[column])
+                    if not math.isfinite(bound):
+                        raise ValueError(f"Non-finite {column} for compound_id={cid_str!r}")
+                    item[column] = bound
             pred_map[cid_str] = item
 
     provided_set = set(pred_map.keys())
